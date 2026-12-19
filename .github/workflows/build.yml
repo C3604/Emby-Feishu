@@ -18,15 +18,11 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Download Emby DLLs
+      - name: Extract verified Emby references
         run: |
-          echo "::warning::Emby reference DLLs are proprietary and not included in the repository."
-          echo "CI requires lib/emby/4.9.5.0/ containing MediaBrowser.Common.dll, MediaBrowser.Controller.dll, MediaBrowser.Model.dll, Emby.Web.GenericEdit.dll."
-          echo "Place them via a secure download step or repository secret artifact."
-          if [ ! -f "lib/emby/4.9.5.0/MediaBrowser.Common.dll" ]; then
-            echo "::error::Emby DLLs not found. Skipping build."
-            exit 1
-          fi
+          curl -fLsS --retry 3 https://github.com/MediaBrowser/Emby.Releases/releases/download/4.9.5.0/embyserver-win-x64-4.9.5.0.7z -o "$RUNNER_TEMP/emby.7z"
+          echo "6883356517a42316ef5b270081f81d8de4151fec384fbe1ec1b31d2cf77688f6  $RUNNER_TEMP/emby.7z" | sha256sum -c -
+          7z e "$RUNNER_TEMP/emby.7z" -olib/emby/4.9.5.0 -r MediaBrowser.Common.dll MediaBrowser.Controller.dll MediaBrowser.Model.dll Emby.Web.GenericEdit.dll
 
       - name: Restore dependencies
         run: dotnet restore

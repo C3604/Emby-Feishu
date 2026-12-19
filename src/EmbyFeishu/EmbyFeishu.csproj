@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="EmbyFeishu.SelfTest" />
     <PackageReference Include="System.Memory" Version="4.6.0" PrivateAssets="all" />
   </ItemGroup>
 

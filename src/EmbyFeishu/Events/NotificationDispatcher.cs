@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,8 +16,8 @@ namespace EmbyFeishu.Events
     public class NotificationDispatcher : INotificationDispatcher
     {
         private const int DefaultMaxQueueSize = 200;
-        private readonly ConcurrentQueue<NotificationEvent> _highPriorityQueue = new ConcurrentQueue<NotificationEvent>();
-        private readonly ConcurrentQueue<NotificationEvent> _normalQueue = new ConcurrentQueue<NotificationEvent>();
+        private readonly Queue<NotificationEvent> _highPriorityQueue = new Queue<NotificationEvent>();
+        private readonly Queue<NotificationEvent> _normalQueue = new Queue<NotificationEvent>();
         private readonly SemaphoreSlim _signal = new SemaphoreSlim(0);
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly IFeishuWebhookClient _webhookClient;
@@ -28,8 +27,9 @@ namespace EmbyFeishu.Events
         private readonly ILogger _logger;
         private readonly NotificationStatistics _statistics;
         private Task _processingTask;
-        private volatile int _queueCount;
-        private volatile bool _disposed;
+        private readonly object _gate = new object();
+        private readonly Func<PluginOptions> _options;
+        private bool _disposed;
 
         public NotificationStatistics Statistics => _statistics;
 
@@ -49,8 +49,9 @@ namespace EmbyFeishu.Events
             INotificationFormatter cardFormatter,
             IFeishuMessageSecurityDecorator securityDecorator,
             ILogger logger,
-            NotificationStatistics statistics)
+            NotificationStatistics statistics, Func<PluginOptions> options = null)
         {
+            _options = options ?? (() => Plugin.Instance?.GetPluginOptions());
             _webhookClient = webhookClient;
             _textFormatter = textFormatter;
             _cardFormatter = cardFormatter;
@@ -61,119 +62,112 @@ namespace EmbyFeishu.Events
 
         public void Enqueue(NotificationEvent evt)
         {
-            if (_disposed || evt == null) return;
-
-            if (_queueCount >= DefaultMaxQueueSize)
+            if (evt == null) return;
+            lock (_gate)
             {
-                if (_normalQueue.TryDequeue(out _))
+                if (_disposed) return;
+                var high = evt.Severity == NotificationSeverity.Security || evt.Severity == NotificationSeverity.Error;
+                var full = _normalQueue.Count + _highPriorityQueue.Count >= DefaultMaxQueueSize;
+                if (full)
                 {
-                    Interlocked.Decrement(ref _queueCount);
+                    _statistics.RecordDropped();
+                    if (_normalQueue.Count > 0) _normalQueue.Dequeue();
+                    else if (high) _highPriorityQueue.Dequeue();
+                    else return;
                 }
-                _statistics.RecordDropped();
-                _logger.Warn("[EmbyFeishu] 通知队列已满（{0}），丢弃最旧消息", DefaultMaxQueueSize);
+
+                (high ? _highPriorityQueue : _normalQueue).Enqueue(evt);
+                _statistics.UpdateQueueSize(_normalQueue.Count + _highPriorityQueue.Count);
+                // 替换已有消息时沿用原来的信号。
+                if (!full) _signal.Release();
             }
-
-            var isHighPriority = evt.Severity == NotificationSeverity.Security
-                              || evt.Severity == NotificationSeverity.Error;
-
-            if (isHighPriority)
-                _highPriorityQueue.Enqueue(evt);
-            else
-                _normalQueue.Enqueue(evt);
-
-            Interlocked.Increment(ref _queueCount);
-            _statistics.UpdateQueueSize(_queueCount);
-            _signal.Release();
-            _logger.Debug("[EmbyFeishu] 通知已入队({0}): {1} - {2}",
-                isHighPriority ? "高优先" : "普通",
-                evt.EventType, evt.ItemName ?? evt.UserName ?? "");
         }
 
         public void Start()
         {
-            _processingTask = Task.Run(() => ProcessLoop());
-            _logger.Info("[EmbyFeishu] 通知调度器已启动（优先级队列 + 指数退避）");
+            lock (_gate)
+            {
+                if (!_disposed && _processingTask == null)
+                    _processingTask = Task.Run(ProcessLoop);
+            }
         }
 
         public void Stop()
         {
-            _cts.Cancel();
-            _signal.Release();
-
-            if (_processingTask != null)
+            lock (_gate)
             {
-                try { _processingTask.Wait(TimeSpan.FromSeconds(5)); }
-                catch (AggregateException) { }
+                if (_disposed) return;
+                _disposed = true;
+                _signal.Release();
             }
 
-            _logger.Info("[EmbyFeishu] 通知调度器已停止");
+            if (_processingTask != null && !_processingTask.Wait(TimeSpan.FromSeconds(5)))
+                _cts.Cancel();
+
+            lock (_gate)
+            {
+                var remaining = _normalQueue.Count + _highPriorityQueue.Count;
+                for (int i = 0; i < remaining; i++) _statistics.RecordDropped();
+                _normalQueue.Clear();
+                _highPriorityQueue.Clear();
+                _statistics.UpdateQueueSize(0);
+            }
+
+            // 未响应取消的 HTTP 请求可能仍在运行。
+            if (_processingTask == null || _processingTask.IsCompleted) ReleaseResources();
+            else _processingTask.ContinueWith(_ => ReleaseResources(), TaskScheduler.Default);
         }
 
-        public void Dispose()
+        private void ReleaseResources()
         {
-            if (_disposed) return;
-            _disposed = true;
-            Stop();
             _signal.Dispose();
             _cts.Dispose();
         }
 
+        public void Dispose() => Stop();
+
         private async Task ProcessLoop()
         {
             var token = _cts.Token;
-
-            while (!token.IsCancellationRequested && !_disposed)
+            while (true)
             {
+                await _signal.WaitAsync().ConfigureAwait(false);
+                NotificationEvent evt;
+                lock (_gate)
+                {
+                    if (token.IsCancellationRequested) return;
+                    var queue = _highPriorityQueue.Count > 0 ? _highPriorityQueue : _normalQueue;
+                    if (queue.Count == 0) return;
+                    evt = queue.Dequeue();
+                    _statistics.UpdateQueueSize(_normalQueue.Count + _highPriorityQueue.Count);
+                }
+
                 try
                 {
-                    await _signal.WaitAsync(token).ConfigureAwait(false);
+                    await SendNotificationAsync(evt, token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) { break; }
-                catch (ObjectDisposedException) { break; }
-
-                if (token.IsCancellationRequested || _disposed) break;
-
-                // 优先处理高优先级队列
-                while (_highPriorityQueue.TryDequeue(out var highEvt))
+                catch (Exception ex)
                 {
-                    Interlocked.Decrement(ref _queueCount);
-                    _statistics.UpdateQueueSize(_queueCount);
-                    if (token.IsCancellationRequested || _disposed) break;
-
-                    try
-                    {
-                        await SendNotificationAsync(highEvt, token).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Error("[EmbyFeishu] 发送高优先通知时发生未预期异常: {0}", ex.Message);
-                    }
-                }
-
-                // 再处理普通队列
-                while (_normalQueue.TryDequeue(out var evt))
-                {
-                    Interlocked.Decrement(ref _queueCount);
-                    _statistics.UpdateQueueSize(_queueCount);
-                    if (token.IsCancellationRequested || _disposed) break;
-
-                    try
-                    {
-                        await SendNotificationAsync(evt, token).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Error("[EmbyFeishu] 发送通知时发生未预期异常: {0}", ex.Message);
-                    }
+                    _statistics.RecordFailed();
+                    _logger.Error("[EmbyFeishu] 发送异常: {0}", ex.GetType().Name);
                 }
             }
         }
 
+        internal Task<WebhookSendResult> SendStoppingAsync(string text, PluginOptions options, CancellationToken token)
+        {
+            var body = ConvertToDictionary(text, options);
+            return _webhookClient.SendAsync(options.WebhookUrl, _securityDecorator.DecorateRequest(body, options), 2000, token);
+        }
+
         private async Task SendNotificationAsync(NotificationEvent evt, CancellationToken token)
         {
-            var options = Plugin.Instance?.GetPluginOptions();
-            if (options == null || !options.Enabled) return;
-            if (string.IsNullOrWhiteSpace(options.WebhookUrl)) return;
+            var options = _options();
+            if (options == null || !options.Enabled || string.IsNullOrWhiteSpace(options.WebhookUrl))
+            {
+                _statistics.RecordDropped();
+                return;
+            }
 
             var webhookUrl = options.WebhookUrl;
             var timeoutMs = options.RequestTimeoutSeconds * 1000;
@@ -187,15 +181,15 @@ namespace EmbyFeishu.Events
             if (result.Success)
             {
                 _statistics.RecordSent();
-                _logger.Info("[EmbyFeishu] 通知发送成功: {0} - {1}", evt.EventType, evt.UserName ?? evt.ItemName ?? "");
+                _logger.Info("[EmbyFeishu] 通知发送成功: {0}", evt.EventType);
                 return;
             }
 
             // 卡片失败且允许回退：改用文本发送一次
-            if (useCard && options.FallbackToTextOnCardFailure && !token.IsCancellationRequested)
+            if (useCard && result.AllowTextFallback && options.FallbackToTextOnCardFailure && !token.IsCancellationRequested)
             {
                 _logger.Warn("[EmbyFeishu] 卡片发送失败，回退为文本: {0}", result.ErrorMessage ?? "未知错误");
-                var textResult = await SendWithExponentialBackoffAsync(evt, _textFormatter, options, webhookUrl, timeoutMs, maxRetries, token).ConfigureAwait(false);
+                var textResult = await SendWithExponentialBackoffAsync(evt, _textFormatter, options, webhookUrl, timeoutMs, 0, token).ConfigureAwait(false);
                 if (textResult.Success)
                 {
                     _statistics.RecordSent();
@@ -263,7 +257,7 @@ namespace EmbyFeishu.Events
             catch (Exception ex)
             {
                 _logger.Error("[EmbyFeishu] 构造消息体失败: {0}", ex.Message);
-                return WebhookSendResult.Fail("构造消息体失败", false);
+                return WebhookSendResult.Fail("构造消息体失败", allowTextFallback: true);
             }
 
             var requestBody = ConvertToDictionary(body, options);

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using System.Threading;
 using EmbyFeishu.Configuration;
 using EmbyFeishu.Configuration.Groups;
@@ -244,86 +243,14 @@ namespace EmbyFeishu
                     requestBody = securityDecorator.DecorateRequest(requestBody, options);
                 }
 
-                var jsonMemory = jsonSerializer.SerializeToString(requestBody);
-                var jsonBody = jsonMemory.ToString();
-
+                var client = new FeishuWebhookClient(httpClient, jsonSerializer, _logger);
                 var timeoutMs = options.FeishuConnection.RequestTimeoutSeconds * 1000;
-                var httpRequest = new HttpRequestOptions
-                {
-                    Url = webhookUrl,
-                    RequestContentType = "application/json",
-                    RequestContent = jsonBody.AsMemory(),
-                    TimeoutMs = timeoutMs,
-                    CancellationToken = CancellationToken.None,
-                    LogErrors = false,
-                    LogRequest = false,
-                    LogResponse = false,
-                    BufferContent = false
-                };
-
-                // 同步阻塞说明：OnOptionsSaved 是 Emby Simple UI 框架的同步回调，无法 await，
-                // 也不能改为 async void（会脱离框架保存流程、异常无法捕获）。因此在此处以
-                // GetAwaiter().GetResult() 同步等待。阻塞时间由 HttpRequestOptions.TimeoutMs 严格限定，
-                // 该值来自已被夹取到 3~60 秒的 RequestTimeoutSeconds，绝不会无限阻塞保存页面。
-                using (var response = httpClient.Post(httpRequest).GetAwaiter().GetResult())
-                {
-                    if (response == null)
-                    {
-                        var failMsg = "❌ 测试失败：未收到 HTTP 响应";
-                        options.AdvancedAndDiagnostics.LastTestResult = FormatTestResult(failMsg);
-                        _logger.Warn("[EmbyFeishu] 测试推送失败：未收到响应 ({0})", maskedUrl);
-                        PersistTestResult(options);
-                        return;
-                    }
-
-                    string responseBody = null;
-                    using (var stream = response.Content)
-                    {
-                        if (stream != null)
-                        {
-                            using (var reader = new StreamReader(stream, Encoding.UTF8))
-                            {
-                                responseBody = reader.ReadToEnd();
-                            }
-                        }
-                    }
-
-                    if (string.IsNullOrWhiteSpace(responseBody))
-                    {
-                        // 空响应视为成功（飞书有时返回空体 + HTTP 200）
-                        var okMsg = "✅ 测试成功：飞书机器人已接受消息。";
-                        options.AdvancedAndDiagnostics.LastTestResult = FormatTestResult(okMsg);
-                        _logger.Info("[EmbyFeishu] 测试推送成功（空响应）({0})", maskedUrl);
-                        PersistTestResult(options);
-                        return;
-                    }
-
-                    try
-                    {
-                        var feishuResponse = jsonSerializer.DeserializeFromString<FeishuWebhookResponse>(responseBody);
-                        if (feishuResponse != null && !feishuResponse.IsSuccess)
-                        {
-                            var errDetail = !string.IsNullOrWhiteSpace(feishuResponse.msg)
-                                ? feishuResponse.msg
-                                : "未知错误";
-                            var failMsg = "❌ 测试失败：飞书返回 code=" + feishuResponse.code + "，" + errDetail;
-                            options.AdvancedAndDiagnostics.LastTestResult = FormatTestResult(failMsg);
-                            _logger.Warn("[EmbyFeishu] 测试推送失败：飞书错误 code={0} msg={1} ({2})",
-                                feishuResponse.code, feishuResponse.msg ?? "", maskedUrl);
-                            PersistTestResult(options);
-                            return;
-                        }
-                    }
-                    catch
-                    {
-                        // 无法解析响应但请求已完成，视为成功
-                    }
-
-                    var successMsg = "✅ 测试成功：飞书机器人已接受消息。";
-                    options.AdvancedAndDiagnostics.LastTestResult = FormatTestResult(successMsg);
-                    _logger.Info("[EmbyFeishu] 测试推送成功 ({0})", maskedUrl);
-                    PersistTestResult(options);
-                }
+                var result = client.SendAsync(webhookUrl, requestBody, timeoutMs, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                options.AdvancedAndDiagnostics.LastTestResult = FormatTestResult(result.Success
+                    ? "✅ 测试成功：飞书机器人已接受消息。"
+                    : "❌ 测试失败：" + result.ErrorMessage);
+                PersistTestResult(options);
             }
             catch (OperationCanceledException)
             {

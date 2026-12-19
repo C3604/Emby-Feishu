@@ -28,6 +28,7 @@ namespace EmbyFeishu.Configuration
             // 消息显示
             o.MessageDisplay.MessageFormat = o.MessageFormat;
             o.MessageDisplay.MessageDetailLevel = o.MessageDetailLevel;
+            o.MessageDisplay.MaskPlaybackTitle = o.MaskPlaybackTitle;
             o.MessageDisplay.ShowServerName = o.ShowServerName;
             o.MessageDisplay.ShowEventTime = o.ShowEventTime;
             o.MessageDisplay.IpAddressDisplayMode = o.IpAddressDisplayMode;
@@ -148,6 +149,7 @@ namespace EmbyFeishu.Configuration
             // 消息显示
             o.MessageFormat = o.MessageDisplay.MessageFormat;
             o.MessageDetailLevel = o.MessageDisplay.MessageDetailLevel;
+            o.MaskPlaybackTitle = o.MessageDisplay.MaskPlaybackTitle;
             o.ShowServerName = o.MessageDisplay.ShowServerName;
             o.ShowEventTime = o.MessageDisplay.ShowEventTime;
             o.IpAddressDisplayMode = o.MessageDisplay.IpAddressDisplayMode;

@@ -277,8 +277,17 @@ namespace EmbyFeishu
                     GetServerName(), TimeFormatter.FormatDateTime(DateTime.Now));
 
                 // 直接短超时发送，最多等待 2 秒，避免拖慢关闭
-                var task = _webhookClient.SendTextAsync(options.WebhookUrl, text, 2000, CancellationToken.None);
-                task.Wait(TimeSpan.FromSeconds(2));
+                using (var timeout = new CancellationTokenSource(2000))
+                {
+                    var task = _dispatcher.SendStoppingAsync(text, options, timeout.Token);
+                    if (!task.Wait(TimeSpan.FromSeconds(2)))
+                    {
+                        timeout.Cancel();
+                        _logger.Warn("[EmbyFeishu] 停止通知超时");
+                    }
+                    else if (!task.Result.Success)
+                        _logger.Warn("[EmbyFeishu] 停止通知失败: {0}", task.Result.ErrorMessage);
+                }
             }
             catch (Exception ex)
             {

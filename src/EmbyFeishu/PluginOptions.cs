@@ -49,6 +49,7 @@ namespace EmbyFeishu
         [Browsable(false)] public MessageDetailLevel MessageDetailLevel { get; set; } = MessageDetailLevel.Custom;
         [Browsable(false)] public bool FallbackToTextOnCardFailure { get; set; } = true;
         [Browsable(false)] public bool ShowEventTime { get; set; } = true;
+        [Browsable(false)] public bool MaskPlaybackTitle { get; set; }
         [Browsable(false)] public bool ShowServerName { get; set; } = true;
         [Browsable(false)] public bool ShowSensitiveTechnicalDetails { get; set; } = false;
         [Browsable(false)] public IpAddressDisplayMode IpAddressDisplayMode { get; set; } = IpAddressDisplayMode.Masked;

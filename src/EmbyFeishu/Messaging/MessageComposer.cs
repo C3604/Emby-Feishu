@@ -46,7 +46,13 @@ namespace EmbyFeishu.Messaging
             {
                 if (ShouldShow(field, evt, options, level))
                 {
-                    msg.VisibleFields.Add(field);
+                    if (options.MaskPlaybackTitle && evt.Category == NotificationCategory.Playback
+                        && field.CustomKey == CustomFieldKeys.MediaTitle)
+                    {
+                        msg.VisibleFields.Add(new NotificationField(field.Label, MediaTitleFormatter.Mask(field.Value),
+                            field.MinLevel, field.IsTechnical, field.CustomKey));
+                    }
+                    else msg.VisibleFields.Add(field);
                 }
             }
 

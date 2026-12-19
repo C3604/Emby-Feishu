@@ -24,6 +24,10 @@ namespace EmbyFeishu.Configuration.Groups
         [Description("Simple=极简；Standard=标准；Detailed=含技术细节；Custom=自定义（播放事件沿用下方字段开关）。默认 Custom 以保持旧版外观")]
         public MessageDetailLevel MessageDetailLevel { get; set; } = MessageDetailLevel.Custom;
 
+        [DisplayName("播放标题脱敏")]
+        [Description("仅保留首尾字符，例如 武******1")]
+        public bool MaskPlaybackTitle { get; set; }
+
         [DisplayName("显示服务器名称")]
         [IsAdvanced]
         public bool ShowServerName { get; set; } = true;

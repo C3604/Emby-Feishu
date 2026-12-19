@@ -17,6 +17,22 @@ namespace EmbyFeishu.Feishu
     /// </summary>
     public class FeishuWebhookClient : IFeishuWebhookClient
     {
+        internal static WebhookSendResult ParseResponse(string body, Func<string, FeishuWebhookResponse> deserialize)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return WebhookSendResult.Fail("飞书响应为空，送达未确认");
+            FeishuWebhookResponse response;
+            try { response = deserialize(body); }
+            catch (Exception) { return WebhookSendResult.Fail("无法解析飞书响应，送达未确认"); }
+            if (response?.code == null) return WebhookSendResult.Fail("飞书响应缺少 code，送达未确认");
+            if (response.IsSuccess) return WebhookSendResult.Ok();
+            var message = response.msg ?? "";
+            var cardError = message.IndexOf("invalid card", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("failed to create card content", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("parse card json", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.Contains("卡片格式错误");
+            return WebhookSendResult.Fail("飞书业务错误 code=" + response.code, allowTextFallback: cardError);
+        }
+
         private readonly IHttpClient _httpClient;
         private readonly IJsonSerializer _jsonSerializer;
         private readonly ILogger _logger;
@@ -26,16 +42,6 @@ namespace EmbyFeishu.Feishu
             _httpClient = httpClient;
             _jsonSerializer = jsonSerializer;
             _logger = logger;
-        }
-
-        public Task<WebhookSendResult> SendTextAsync(string webhookUrl, string text, int timeoutMs, CancellationToken cancellationToken)
-        {
-            var request = new FeishuWebhookRequest
-            {
-                msg_type = "text",
-                content = new FeishuTextContent { text = text }
-            };
-            return SendAsync(webhookUrl, request, timeoutMs, cancellationToken);
         }
 
         public async Task<WebhookSendResult> SendAsync(string webhookUrl, object body, int timeoutMs, CancellationToken cancellationToken)
@@ -65,14 +71,14 @@ namespace EmbyFeishu.Feishu
                 {
                     if (response == null)
                     {
-                        return WebhookSendResult.Fail("未收到响应", true);
+                        return WebhookSendResult.Fail("未收到响应，送达未确认");
                     }
 
                     using (var stream = response.Content)
                     {
                         if (stream == null)
                         {
-                            return WebhookSendResult.Fail("响应内容为空", true);
+                            return WebhookSendResult.Fail("响应内容为空，送达未确认");
                         }
 
                         string responseBody;
@@ -81,31 +87,7 @@ namespace EmbyFeishu.Feishu
                             responseBody = await reader.ReadToEndAsync().ConfigureAwait(false);
                         }
 
-                        if (string.IsNullOrWhiteSpace(responseBody))
-                        {
-                            _logger.Debug("[EmbyFeishu] Webhook 响应为空，视为成功 ({0})", maskedUrl);
-                            return WebhookSendResult.Ok();
-                        }
-
-                        try
-                        {
-                            var feishuResponse = _jsonSerializer.DeserializeFromString<FeishuWebhookResponse>(responseBody);
-                            if (feishuResponse != null && feishuResponse.IsSuccess)
-                            {
-                                return WebhookSendResult.Ok();
-                            }
-
-                            var errorMsg = feishuResponse != null
-                                ? string.Format("飞书业务错误: code={0}, msg={1}", feishuResponse.code, feishuResponse.msg ?? "")
-                                : "飞书响应解析失败";
-                            _logger.Warn("[EmbyFeishu] {0} ({1})", errorMsg, maskedUrl);
-                            return WebhookSendResult.Fail(errorMsg, false);
-                        }
-                        catch
-                        {
-                            _logger.Debug("[EmbyFeishu] 无法解析飞书响应，但请求已完成 ({0})", maskedUrl);
-                            return WebhookSendResult.Ok();
-                        }
+                        return ParseResponse(responseBody, json => _jsonSerializer.DeserializeFromString<FeishuWebhookResponse>(json));
                     }
                 }
             }

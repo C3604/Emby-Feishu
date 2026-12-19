@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace EmbyFeishu.Infrastructure
 {
     /// <summary>
@@ -5,6 +7,14 @@ namespace EmbyFeishu.Infrastructure
     /// </summary>
     public static class MediaTitleFormatter
     {
+        public static string Mask(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return title;
+            var starts = StringInfo.ParseCombiningCharacters(title);
+            if (starts.Length <= 2) return title;
+            return title.Substring(0, starts[1]) + "******" + title.Substring(starts[starts.Length - 1]);
+        }
+
         /// <summary>
         /// 根据媒体信息生成显示标题
         /// </summary>

@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Text.Json;
 using System.Reflection;
 using EmbyFeishu.Configuration;
 using EmbyFeishu.Configuration.Groups;
@@ -27,6 +30,7 @@ namespace EmbyFeishu.SelfTest
             Console.WriteLine("========================================\n");
 
             TestMediaTitleFormatting();
+            TestPlaybackTitleMask();
             TestTimeFormatting();
             TestWebhookMasking();
             TestSanitizer();
@@ -92,6 +96,34 @@ namespace EmbyFeishu.SelfTest
         }
 
         // ===================== 现有基础能力 =====================
+
+        static void TestPlaybackTitleMask()
+        {
+            const string title = "武林外传-2008-E1S1";
+            var evt = new NotificationEvent { Category = NotificationCategory.Playback }
+                .AddField("媒体", title, MessageDetailLevel.Simple, false, CustomFieldKeys.MediaTitle);
+            var options = new PluginOptions();
+            Assert(FeishuTextNotificationFormatter.BuildText(evt, options).Contains(title), "默认保留原播放标题");
+            options.MessageDisplay.MaskPlaybackTitle = true;
+            options.SyncFromGroups();
+            options.MessageDisplay.MaskPlaybackTitle = false;
+            options.SyncToGroups();
+            Assert(options.MessageDisplay.MaskPlaybackTitle && options.MaskPlaybackTitle, "播放标题脱敏双向同步");
+            foreach (var level in Enum.GetValues<MessageDetailLevel>())
+            {
+                options.MessageDetailLevel = level;
+                var text = FeishuTextNotificationFormatter.BuildText(evt, options);
+                var card = JsonSerializer.Serialize(new FeishuCardNotificationFormatter().BuildBody(evt, options),
+                    new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+                Assert(text.Contains("武******1") && !text.Contains(title), "播放文本脱敏 " + level);
+                Assert(card.Contains("武******1") && !card.Contains(title), "播放卡片脱敏 " + level);
+            }
+            evt.Category = NotificationCategory.Server;
+            options.MessageDetailLevel = MessageDetailLevel.Simple;
+            Assert(FeishuTextNotificationFormatter.BuildText(evt, options).Contains(title), "非播放事件和原始字段不受影响");
+            Assert(MediaTitleFormatter.Mask("😀片名🎬") == "😀******🎬", "首尾表情完整");
+            Assert(MediaTitleFormatter.Mask("甲乙") == "甲乙" && MediaTitleFormatter.Mask("甲") == "甲", "短标题保留首尾");
+        }
 
         static void TestMediaTitleFormatting()
         {
@@ -1304,32 +1336,122 @@ namespace EmbyFeishu.SelfTest
             Assert(opts.WebhookHealthStatus == "健康", "WebhookHealthStatus 分组→扁平同步");
         }
 
+        sealed class RecordingClient : IFeishuWebhookClient, INotificationFormatter
+        {
+            public readonly List<string> Messages = new();
+            public Func<CancellationToken, Task<WebhookSendResult>> Respond;
+            public Dictionary<string, object> LastBody;
+            public object BuildBody(NotificationEvent evt, PluginOptions options) => evt.ItemName;
+
+            public Task<WebhookSendResult> SendAsync(string url, object body, int timeout, CancellationToken token)
+            {
+                LastBody = (Dictionary<string, object>)body;
+                Messages.Add(LastBody["msg_type"].Equals("text")
+                    ? (string)((Dictionary<string, object>)LastBody["content"])["text"] : "card");
+                return Respond?.Invoke(token) ?? Task.FromResult(WebhookSendResult.Ok());
+            }
+        }
+
         static void TestPriorityQueue()
         {
-            Console.WriteLine("\n【优先级队列逻辑】");
+            WebhookSendResult Parse(string json) => FeishuWebhookClient.ParseResponse(json,
+                value => JsonSerializer.Deserialize<FeishuWebhookResponse>(value));
+            Assert(Parse("{\"code\":0}").Success, "明确成功响应");
+            foreach (var invalid in new[] { "", " ", "<html>", "null", "{}", "{\"code\":null}", "{\"code\":1}" })
+            {
+                var result = Parse(invalid);
+                Assert(!result.Success && !result.ShouldRetry && !result.AllowTextFallback, "异常响应不误报或重发 " + invalid);
+            }
 
-            // 验证 Security/Error 事件被归为高优先级
-            var secEvt = new NotificationEvent { Severity = NotificationSeverity.Security };
-            var errEvt = new NotificationEvent { Severity = NotificationSeverity.Error };
-            var infoEvt = new NotificationEvent { Severity = NotificationSeverity.Information };
-            var warnEvt = new NotificationEvent { Severity = NotificationSeverity.Warning };
-            var succEvt = new NotificationEvent { Severity = NotificationSeverity.Success };
+            var options = new PluginOptions { Enabled = true, WebhookUrl = "https://example.invalid", MaxRetryCount = 0 };
+            var client = new RecordingClient();
+            NotificationDispatcher Create() => new NotificationDispatcher(client, client, new FeishuCardNotificationFormatter(),
+                new FeishuMessageSecurityDecorator(new FeishuSignatureProvider(), new FixedUnixTimeProvider(123)),
+                new NullLogger(), null, () => options);
+            NotificationEvent Event(string name, NotificationSeverity severity = NotificationSeverity.Information)
+                => new NotificationEvent { ItemName = name, Severity = severity };
 
-            Assert(secEvt.Severity == NotificationSeverity.Security, "Security 事件为 Security 级别");
-            Assert(errEvt.Severity == NotificationSeverity.Error, "Error 事件为 Error 级别");
+            using (var queue = Create())
+            {
+                Parallel.For(0, 1000, i => queue.Enqueue(Event(i.ToString(), NotificationSeverity.Security)));
+                queue.Enqueue(Event("ordinary"));
+                Assert(queue.Statistics.PeakQueueSize == 200 && queue.Statistics.TotalDropped == 801, "并发高优先级队列严格限容");
+                queue.Start();
+                queue.Stop();
+                Assert(queue.Statistics.TotalSent == 200 && !client.Messages.Contains("ordinary"), "普通通知不会挤出告警");
+            }
 
-            // 高优先级判定：Security 和 Error
-            bool isHighSec = secEvt.Severity == NotificationSeverity.Security || secEvt.Severity == NotificationSeverity.Error;
-            bool isHighErr = errEvt.Severity == NotificationSeverity.Security || errEvt.Severity == NotificationSeverity.Error;
-            bool isHighInfo = infoEvt.Severity == NotificationSeverity.Security || infoEvt.Severity == NotificationSeverity.Error;
-            bool isHighWarn = warnEvt.Severity == NotificationSeverity.Security || warnEvt.Severity == NotificationSeverity.Error;
-            bool isHighSucc = succEvt.Severity == NotificationSeverity.Security || succEvt.Severity == NotificationSeverity.Error;
+            client.Messages.Clear();
+            using (var queue = Create())
+            {
+                client.Respond = _ =>
+                {
+                    if (client.Messages.Count == 1) queue.Enqueue(Event("alert", NotificationSeverity.Error));
+                    return Task.FromResult(WebhookSendResult.Ok());
+                };
+                queue.Enqueue(Event("first"));
+                queue.Enqueue(Event("second"));
+                queue.Start();
+                Assert(SpinWait.SpinUntil(() => queue.Statistics.TotalSent >= 1, 3000), "开始消费");
+                queue.Stop();
+                Assert(client.Messages.SequenceEqual(new[] { "first", "alert", "second" }), "发送途中到达的告警优先，停止前排空");
+            }
 
-            Assert(isHighSec, "Security 事件归入高优先级");
-            Assert(isHighErr, "Error 事件归入高优先级");
-            Assert(!isHighInfo, "Information 事件不是高优先级");
-            Assert(!isHighWarn, "Warning 事件不是高优先级");
-            Assert(!isHighSucc, "Success 事件不是高优先级");
+            options.MessageFormat = MessageFormat.FeishuCard;
+            options.FallbackToTextOnCardFailure = true;
+            foreach (var fallback in new[] { false, true })
+            {
+                client.Messages.Clear();
+                client.Respond = _ => Task.FromResult(client.Messages.Count > 1 ? WebhookSendResult.Ok() :
+                    fallback ? Parse("{\"code\":1,\"msg\":\"invalid card\"}") : WebhookSendResult.Fail("timeout", true));
+                using var queue = Create();
+                queue.Enqueue(Event("text"));
+                queue.Start();
+                queue.Stop();
+                Assert(client.Messages.SequenceEqual(fallback ? new[] { "card", "text" } : new[] { "card" }),
+                    "仅卡片错误回退一次 " + fallback);
+            }
+
+            options.MaxRetryCount = 1;
+            client.Messages.Clear();
+            client.Respond = _ => Task.FromResult(client.Messages.Count == 1
+                ? WebhookSendResult.Fail("HTTP 503", true) : WebhookSendResult.Ok());
+            using (var queue = Create())
+            {
+                queue.Enqueue(Event("retry"));
+                queue.Start();
+                queue.Stop();
+                Assert(client.Messages.SequenceEqual(new[] { "card", "card" }) && queue.Statistics.TotalRetried == 1
+                    && queue.Statistics.TotalSent == 1, "临时失败后重试原卡片并成功");
+            }
+
+            using (var queue = Create())
+            {
+                var canceled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                client.Respond = async token =>
+                {
+                    using var registration = token.Register(() => canceled.TrySetResult(true));
+                    await canceled.Task;
+                    return WebhookSendResult.Fail("cancelled");
+                };
+                queue.Enqueue(Event("blocked"));
+                queue.Enqueue(Event("waiting"));
+                queue.Start();
+                queue.Stop();
+                Assert(canceled.Task.IsCompleted && queue.Statistics.TotalDropped == 1
+                    && queue.Statistics.CurrentQueueSize == 0, "关闭超时取消在途请求并统计未发送消息");
+            }
+
+            options.EnableCustomKeyword = options.EnableSignatureVerification = true;
+            options.CustomKeyword = "keyword";
+            options.SignatureSecret = "test-secret";
+            client.Respond = null;
+            using (var queue = Create())
+            {
+                queue.SendStoppingAsync("stop", options, CancellationToken.None).GetAwaiter().GetResult();
+                Assert(client.Messages.Last().Contains("keyword") && client.LastBody.ContainsKey("sign")
+                    && (string)client.LastBody["timestamp"] == "123", "停止通知含关键词和签名");
+            }
 
             // 预设枚举值覆盖
             Assert(Enum.GetValues(typeof(NotificationPreset)).Length == 5, "预设枚举有 5 个值");

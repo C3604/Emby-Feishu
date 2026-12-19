@@ -13,10 +13,5 @@ namespace EmbyFeishu.Feishu
         /// body 由格式化器构造，客户端负责序列化与发送，不做字符串拼接。
         /// </summary>
         Task<WebhookSendResult> SendAsync(string webhookUrl, object body, int timeoutMs, CancellationToken cancellationToken);
-
-        /// <summary>
-        /// 发送纯文本消息（便捷封装）
-        /// </summary>
-        Task<WebhookSendResult> SendTextAsync(string webhookUrl, string text, int timeoutMs, CancellationToken cancellationToken);
     }
 }

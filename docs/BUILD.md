@@ -14,6 +14,14 @@
 - MediaBrowser.Model.dll
 - Emby.Web.GenericEdit.dll
 
+CI 从官方 Emby.Releases 的 4.9.5.0 Windows x64 包提取以上文件，先校验固定 SHA-256。引用文件和运行时不进入插件发布包。
+
+自测目标为 .NET 8。如果只安装了更高版本的 SDK，可将 Windows x64 的 .NET 8 运行时解压到仓库内的 `artifacts/runtime8`，在 PowerShell 中执行以下命令后再运行自测或发布脚本。
+
+```powershell
+$env:DOTNET_ROOT_X64 = (Resolve-Path artifacts/runtime8).Path
+```
+
 ## 编译命令
 
 ### Debug 模式

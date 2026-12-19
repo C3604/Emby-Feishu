@@ -1,6 +1,6 @@
 # EmbyFeishu — Emby 飞书通知插件
 
-![release](https://img.shields.io/badge/release-v1.4.1.0-blue)
+![release](https://img.shields.io/badge/release-v1.6.1.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![.NET](https://img.shields.io/badge/.NET-netstandard2.0-512BD4)
 ![Emby](https://img.shields.io/badge/Emby-4.9.5.0-green)
@@ -12,9 +12,9 @@
 ## ✨ 核心功能
 
 - **事件覆盖（8 大类，52 种）**：播放、登录与会话、用户管理、媒体库、用户行为、计划任务、Live TV（可选）、服务器状态。
-- **双消息格式**：纯文本 + 飞书交互卡片（按严重程度配色，卡片失败自动回退文本）。
+- **双消息格式**：纯文本 + 飞书交互卡片（按严重程度配色，卡片构造失败或明确的卡片错误可回退文本）。
 - **四档详细程度**：Simple / Standard / Detailed / Custom（默认 Custom，保持旧版外观）。
-- **稳定不阻塞**：事件回调只入队，后台异步发送；有界队列 + 一次重试；飞书异常不影响 Emby 播放。
+- **稳定不阻塞**：事件回调只入队，后台异步发送；200 条优先级队列 + 0～3 次指数退避重试；飞书异常不影响 Emby 播放。
 - **去重 / 限流 / 聚合**：短时去重、每分钟滑动窗口限流（安全事件可豁免）、媒体库扫描窗口聚合。
 - **飞书安全设置**：支持「自定义关键词」与「签名校验（HMAC-SHA256）」。
 - **全面脱敏**：Webhook、IP、设备 ID、异常路径均脱敏；绝不读取/记录密码、AccessToken、完整 Webhook。
@@ -32,9 +32,9 @@
 #   MediaBrowser.Model.dll   / Emby.Web.GenericEdit.dll
 
 # 编译插件（Release）
-dotnet build src/EmbyFeishu/EmbyFeishu.csproj -c Release
+dotnet build EmbyFeishu.sln -c Release
 
-# 运行自测（237 项）
+# 运行自测
 dotnet run --project tools/EmbyFeishu.SelfTest/EmbyFeishu.SelfTest.csproj -c Release
 ```
 
@@ -85,4 +85,4 @@ dotnet run --project tools/EmbyFeishu.SelfTest/EmbyFeishu.SelfTest.csproj -c Rel
 
 本项目基于 [MIT License](LICENSE) 开源。
 
-**版本**：v1.4.1.0 ｜ **最后更新**：2026-07-17
+**版本**：v1.6.1.0 ｜ **最后更新**：2026-12-19

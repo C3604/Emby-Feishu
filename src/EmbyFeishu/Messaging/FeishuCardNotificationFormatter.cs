@@ -35,13 +35,16 @@ namespace EmbyFeishu.Messaging
                 if (string.IsNullOrWhiteSpace(field.Value))
                     continue;
 
+                // 使用纯文本，避免飞书将连续星号解释为 Markdown。
+                var masked = options.MaskPlaybackTitle && evt.Category == NotificationCategory.Playback
+                    && field.CustomKey == CustomFieldKeys.MediaTitle;
                 fieldElems.Add(new Dictionary<string, object>
                 {
                     ["is_short"] = true,
                     ["text"] = new Dictionary<string, object>
                     {
-                        ["tag"] = "lark_md",
-                        ["content"] = "**" + field.Label + "**\n" + field.Value
+                        ["tag"] = masked ? "plain_text" : "lark_md",
+                        ["content"] = (masked ? field.Label : "**" + field.Label + "**") + "\n" + field.Value
                     }
                 });
             }
